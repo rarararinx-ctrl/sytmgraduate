@@ -4772,7 +4772,6 @@ export function StudentPortal({
   const [liveFaculties, setLiveFaculties] = useState<SummaryBucket[]>([]);
   const [liveMajors, setLiveMajors] = useState<SummaryBucket[]>([]);
   const [liveLevels, setLiveLevels] = useState<SummaryBucket[]>([]);
-  const [liveTrackSummaries, setLiveTrackSummaries] = useState<TrackFacultySummary[]>([]);
   const [isLoadingStats, setIsLoadingStats] = useState(true);
   const [statsError, setStatsError] = useState('');
 
@@ -4814,7 +4813,6 @@ export function StudentPortal({
       setLiveFaculties(aggData.faculties);
       setLiveMajors(aggData.majors);
       setLiveLevels(aggData.levels);
-      setLiveTrackSummaries(aggData.trackSummaries);
     } catch (err) {
       setStatsError(err instanceof Error ? err.message : 'ไม่สามารถโหลดสถิติจากฐานข้อมูลได้');
     } finally {
@@ -6117,6 +6115,7 @@ export function AdminPortal({
   const [liveFaculties, setLiveFaculties] = useState<SummaryBucket[]>([]);
   const [liveMajors, setLiveMajors] = useState<SummaryBucket[]>([]);
   const [liveLevels, setLiveLevels] = useState<SummaryBucket[]>([]);
+  const [liveTrackSummaries, setLiveTrackSummaries] = useState<TrackFacultySummary[]>([]);
   const [totalRecordsCount, setTotalRecordsCount] = useState(0);
   const [isLoadingStats, setIsLoadingStats] = useState(true);
   const [statsError, setStatsError] = useState('');
@@ -6362,6 +6361,7 @@ export function AdminPortal({
       setLiveFaculties(aggData.faculties);
       setLiveMajors(aggData.majors);
       setLiveLevels(aggData.levels);
+      setLiveTrackSummaries(aggData.trackSummaries);
       setTotalRecordsCount(Math.max(kpiData.total, aggData.totalCount));
       setFacetYears(facets.years);
       setAvailableClassrooms(facets.classrooms);
