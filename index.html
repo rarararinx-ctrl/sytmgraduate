@@ -242,7 +242,7 @@
 <script type="text/plain" data-module="src/types/graduate.ts">
 export type StudyTrack = 'วิทย์-คณิต' | 'ศิลป์-ภาษา' | 'ศิลป์-คำนวณ' | 'อื่น ๆ';
 
-export type PostGradStatus = 'เรียนต่อ' | 'กำลังรอผล' | 'ทำงาน' | 'ไม่ศึกษาต่อ';
+export type PostGradStatus = 'เรียนต่อ' | 'กำลังรอผล' | 'ประกอบอาชีพ' | 'ไม่ศึกษาต่อ' | 'อื่น ๆ';
 
 export type EducationLevel =
   | 'ปริญญาตรี'
@@ -261,8 +261,9 @@ export const STUDY_TRACK_OPTIONS: readonly StudyTrack[] = [
 export const POST_GRAD_STATUS_OPTIONS: readonly PostGradStatus[] = [
   'เรียนต่อ',
   'กำลังรอผล',
-  'ทำงาน',
+  'ประกอบอาชีพ',
   'ไม่ศึกษาต่อ',
+  'อื่น ๆ',
 ] as const;
 
 export const EDUCATION_LEVEL_OPTIONS: readonly EducationLevel[] = [
@@ -435,6 +436,14 @@ export interface SummaryBucket {
   label: string;
   count: number;
   percentage: number;
+}
+
+export interface TrackFacultySummary {
+  track: string;
+  totalStudents: number;
+  studyingWithFacultyCount: number;
+  topFaculty: SummaryBucket | null;
+  faculties: SummaryBucket[];
 }
 
 export interface CohortKpis {
@@ -1199,6 +1208,7 @@ import {
   StudentQueryParams,
   StudyTrack,
   SummaryBucket,
+  TrackFacultySummary,
   UserRole,
 } from '../types/graduate';
 import { getPublicMediaUrl, getSupabaseClient, MEDIA_BUCKET } from '../lib/supabase';
@@ -1294,6 +1304,7 @@ let statsCache: {
   faculties: SummaryBucket[];
   majors: SummaryBucket[];
   levels: SummaryBucket[];
+  trackSummaries: TrackFacultySummary[];
   totalCount: number;
   fetchedAt: number;
 } | null = null;
@@ -1316,7 +1327,8 @@ function normalizeStudyTrack(value?: string | null): StudyTrack {
 }
 
 function normalizePostGradStatus(value?: string | null): PostGradStatus {
-  const valid: readonly PostGradStatus[] = ['เรียนต่อ', 'กำลังรอผล', 'ทำงาน', 'ไม่ศึกษาต่อ'];
+  if (value === 'ทำงาน') return 'ประกอบอาชีพ';
+  const valid: readonly PostGradStatus[] = ['เรียนต่อ', 'กำลังรอผล', 'ประกอบอาชีพ', 'ไม่ศึกษาต่อ', 'อื่น ๆ'];
   return valid.includes(value as PostGradStatus) ? (value as PostGradStatus) : 'เรียนต่อ';
 }
 
@@ -2447,6 +2459,7 @@ export async function fetchAggregateStats(forceRefresh = false): Promise<{
   faculties: SummaryBucket[];
   majors: SummaryBucket[];
   levels: SummaryBucket[];
+  trackSummaries: TrackFacultySummary[];
   totalCount: number;
 }> {
   const now = Date.now();
@@ -2455,6 +2468,7 @@ export async function fetchAggregateStats(forceRefresh = false): Promise<{
       faculties: statsCache.faculties,
       majors: statsCache.majors,
       levels: statsCache.levels,
+      trackSummaries: statsCache.trackSummaries,
       totalCount: statsCache.totalCount,
     };
   }
@@ -2462,7 +2476,7 @@ export async function fetchAggregateStats(forceRefresh = false): Promise<{
   const supabase = getSupabaseClient();
   const { data, error, count } = await supabase
     .from('graduates')
-    .select('faculty, major, education_level, education_level_other', { count: 'exact' });
+    .select('faculty, major, education_level, education_level_other, study_track, study_track_other, post_grad_status', { count: 'exact' });
 
   if (error) {
     throw new Error(formatSupabaseError(error, 'ไม่สามารถโหลดสถิติแยกตามคณะและสาขาได้'));
@@ -2473,6 +2487,9 @@ export async function fetchAggregateStats(forceRefresh = false): Promise<{
     major: string | null;
     education_level: string | null;
     education_level_other: string | null;
+    study_track: string | null;
+    study_track_other: string | null;
+    post_grad_status: string | null;
   }>;
 
   const faculties = buildBuckets(rows.map((r) => r.faculty || '').filter(Boolean));
@@ -2487,9 +2504,38 @@ export async function fetchAggregateStats(forceRefresh = false): Promise<{
       .filter(Boolean)
   );
 
+  const trackGroups = new Map<string, { total: number; faculties: string[] }>();
+  for (const r of rows) {
+    const rawTrack = (r.study_track || '').trim();
+    const trackLabel =
+      rawTrack === 'อื่น ๆ'
+        ? (r.study_track_other || '').trim() || 'สายการเรียนอื่น ๆ'
+        : rawTrack || 'ไม่ระบุสายการเรียน';
+    const entry = trackGroups.get(trackLabel) || { total: 0, faculties: [] };
+    entry.total += 1;
+    const fac = (r.faculty || '').trim();
+    if (fac) {
+      entry.faculties.push(fac);
+    }
+    trackGroups.set(trackLabel, entry);
+  }
+
+  const trackSummaries: TrackFacultySummary[] = Array.from(trackGroups.entries())
+    .map(([track, info]) => {
+      const facBuckets = buildBuckets(info.faculties);
+      return {
+        track,
+        totalStudents: info.total,
+        studyingWithFacultyCount: info.faculties.length,
+        topFaculty: facBuckets.length > 0 ? facBuckets[0] : null,
+        faculties: facBuckets,
+      };
+    })
+    .sort((a, b) => b.totalStudents - a.totalStudents || a.track.localeCompare(b.track, 'th'));
+
   const totalCount = count ?? rows.length;
-  statsCache = { faculties, majors, levels, totalCount, fetchedAt: now };
-  return { faculties, majors, levels, totalCount };
+  statsCache = { faculties, majors, levels, trackSummaries, totalCount, fetchedAt: now };
+  return { faculties, majors, levels, trackSummaries, totalCount };
 }
 
 export async function fetchFilterFacets(forceRefresh = false): Promise<{
@@ -2601,7 +2647,7 @@ export async function saveStudentEducationProfile(
     study_track_other: draft.studyTrack === 'อื่น ๆ' ? draft.studyTrackOther.trim() : '',
     post_grad_status: draft.postGradStatus || 'เรียนต่อ',
     institution_name:
-      draft.postGradStatus === 'เรียนต่อ' || draft.postGradStatus === 'กำลังรอผล'
+      draft.postGradStatus === 'เรียนต่อ' || draft.postGradStatus === 'กำลังรอผล' || draft.postGradStatus === 'อื่น ๆ'
         ? draft.institutionName.trim()
         : '',
     faculty:
@@ -2621,8 +2667,8 @@ export async function saveStudentEducationProfile(
       draft.educationLevel === 'อื่น ๆ'
         ? draft.educationLevelOther.trim()
         : '',
-    workplace_name: draft.postGradStatus === 'ทำงาน' ? draft.workplaceName.trim() : '',
-    job_title: draft.postGradStatus === 'ทำงาน' ? draft.jobTitle.trim() : '',
+    workplace_name: draft.postGradStatus === 'ประกอบอาชีพ' ? draft.workplaceName.trim() : '',
+    job_title: draft.postGradStatus === 'ประกอบอาชีพ' ? draft.jobTitle.trim() : '',
     status_notes: draft.statusNotes.trim(),
     updated_at: new Date().toISOString(),
   };
@@ -2717,7 +2763,7 @@ export async function createSubmissionByAdmin(params: {
     study_track_other: params.studyTrack === 'อื่น ๆ' ? params.studyTrackOther.trim() : '',
     post_grad_status: params.postGradStatus,
     institution_name:
-      params.postGradStatus === 'เรียนต่อ' || params.postGradStatus === 'กำลังรอผล'
+      params.postGradStatus === 'เรียนต่อ' || params.postGradStatus === 'กำลังรอผล' || params.postGradStatus === 'อื่น ๆ'
         ? params.institutionName.trim()
         : '',
     faculty:
@@ -2737,8 +2783,8 @@ export async function createSubmissionByAdmin(params: {
       params.educationLevel === 'อื่น ๆ'
         ? params.educationLevelOther.trim()
         : '',
-    workplace_name: params.postGradStatus === 'ทำงาน' ? params.workplaceName.trim() : '',
-    job_title: params.postGradStatus === 'ทำงาน' ? params.jobTitle.trim() : '',
+    workplace_name: params.postGradStatus === 'ประกอบอาชีพ' ? params.workplaceName.trim() : '',
+    job_title: params.postGradStatus === 'ประกอบอาชีพ' ? params.jobTitle.trim() : '',
     status_notes: params.statusNotes.trim(),
     submitted_at: now,
     updated_at: now,
@@ -4726,6 +4772,7 @@ export function StudentPortal({
   const [liveFaculties, setLiveFaculties] = useState<SummaryBucket[]>([]);
   const [liveMajors, setLiveMajors] = useState<SummaryBucket[]>([]);
   const [liveLevels, setLiveLevels] = useState<SummaryBucket[]>([]);
+  const [liveTrackSummaries, setLiveTrackSummaries] = useState<TrackFacultySummary[]>([]);
   const [isLoadingStats, setIsLoadingStats] = useState(true);
   const [statsError, setStatsError] = useState('');
 
@@ -4767,6 +4814,7 @@ export function StudentPortal({
       setLiveFaculties(aggData.faculties);
       setLiveMajors(aggData.majors);
       setLiveLevels(aggData.levels);
+      setLiveTrackSummaries(aggData.trackSummaries);
     } catch (err) {
       setStatsError(err instanceof Error ? err.message : 'ไม่สามารถโหลดสถิติจากฐานข้อมูลได้');
     } finally {
@@ -4783,7 +4831,7 @@ export function StudentPortal({
   const donutData = useMemo(
     () => [
       { name: 'เรียนต่อ', value: kpis.studyingPct, count: kpis.studying },
-      { name: 'ทำงาน', value: kpis.workingPct, count: kpis.working },
+      { name: 'ประกอบอาชีพ', value: kpis.workingPct, count: kpis.working },
       { name: 'กำลังรอผล', value: kpis.waitingPct, count: kpis.waiting },
     ],
     [kpis]
@@ -4875,9 +4923,15 @@ export function StudentPortal({
         return;
       }
     }
-    if (draft.postGradStatus === 'ทำงาน') {
+    if (draft.postGradStatus === 'ประกอบอาชีพ') {
       if (!draft.workplaceName.trim() || !draft.jobTitle.trim()) {
         setFormError('กรุณากรอกชื่อสถานที่ทำงานและตำแหน่งงาน');
+        return;
+      }
+    }
+    if (draft.postGradStatus === 'อื่น ๆ') {
+      if (!draft.institutionName.trim()) {
+        setFormError('กรุณาระบุสถานที่เรียนหรือรายละเอียดเพิ่มเติม (เช่น รร.ทหาร)');
         return;
       }
     }
@@ -4890,6 +4944,8 @@ export function StudentPortal({
       onStudentUpdated(updated);
       setDraft(recordToDraft(updated));
       setSaveMessage('บันทึกข้อมูลเรียบร้อยแล้ว ข้อมูลของคุณได้รับการอัปเดตในระบบแล้ว');
+      setActiveMenu('home');
+      setMobileSidebarOpen(false);
       void loadDashboardStats(true);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'ไม่สามารถบันทึกข้อมูลได้');
@@ -5633,7 +5689,22 @@ export function StudentPortal({
                   </div>
                 )}
 
-                {draft.postGradStatus === 'ทำงาน' && (
+                {draft.postGradStatus === 'อื่น ๆ' && (
+                  <div>
+                    <label className="block text-sm font-medium text-[#2D2246] mb-1.5">
+                      ระบุสถานที่เรียน / รายละเอียดเพิ่มเติม <span className="text-[#DC2626]">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.institutionName}
+                      onChange={(e) => setDraft({ ...draft, institutionName: e.target.value })}
+                      placeholder="เช่น รร.ทหาร, หลักสูตรฝึกอาชีพ หรือสถานที่เรียนอื่น ๆ"
+                      className="w-full px-3.5 py-2.5 text-sm bg-[#FAF8FF] border border-[#DDD2FA] rounded-xl focus:bg-white focus:border-[#6F52C8] outline-none"
+                    />
+                  </div>
+                )}
+
+                {draft.postGradStatus === 'ประกอบอาชีพ' && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-sm font-medium text-[#2D2246] mb-1.5">
@@ -5919,6 +5990,7 @@ import {
   STUDY_TRACK_OPTIONS,
   StudyTrack,
   SummaryBucket,
+  TrackFacultySummary,
   UserRole,
 } from '../types/graduate';
 import {
@@ -5982,8 +6054,9 @@ const ADMIN_MENU_ITEMS: readonly {
 const STATUS_STYLE: Record<PostGradStatus, string> = {
   เรียนต่อ: 'text-[#6F52C8] bg-[#EDE7FC]',
   กำลังรอผล: 'text-[#B45309] bg-[#FEF3C7]',
-  ทำงาน: 'text-[#0369A1] bg-[#E0F2FE]',
+  ประกอบอาชีพ: 'text-[#0369A1] bg-[#E0F2FE]',
   ไม่ศึกษาต่อ: 'text-[#64748B] bg-[#F1F5F9]',
+  'อื่น ๆ': 'text-[#0F766E] bg-[#CCFBF1]',
 };
 
 const EMPTY_KPIS: CohortKpis = {
@@ -6414,7 +6487,7 @@ export function AdminPortal({
   const adminTypePieData = useMemo(
     () => [
       { name: 'เรียนต่อ', value: kpis.studyingPct, count: kpis.studying, color: '#6F52C8' },
-      { name: 'ทำงาน', value: kpis.workingPct, count: kpis.working, color: '#8B6FE8' },
+      { name: 'ประกอบอาชีพ', value: kpis.workingPct, count: kpis.working, color: '#8B6FE8' },
       { name: 'กำลังรอผล', value: kpis.waitingPct, count: kpis.waiting, color: '#F5B971' },
     ],
     [kpis]
@@ -6552,8 +6625,8 @@ export function AdminPortal({
           editDraft.educationLevel === 'อื่น ๆ'
             ? editDraft.educationLevelOther.trim()
             : '',
-        workplaceName: editDraft.postGradStatus === 'ทำงาน' ? editDraft.workplaceName.trim() : '',
-        jobTitle: editDraft.postGradStatus === 'ทำงาน' ? editDraft.jobTitle.trim() : '',
+        workplaceName: editDraft.postGradStatus === 'ประกอบอาชีพ' ? editDraft.workplaceName.trim() : '',
+        jobTitle: editDraft.postGradStatus === 'ประกอบอาชีพ' ? editDraft.jobTitle.trim() : '',
         statusNotes: editDraft.statusNotes.trim(),
       });
       setSelectedRecord(updated);
@@ -7394,7 +7467,7 @@ export function AdminPortal({
 
                 <div className="pastel-card rounded-2xl p-5 flex items-start justify-between gap-3">
                   <div>
-                    <p className="text-xs font-medium text-[#6B5E8A]">ทำงาน</p>
+                    <p className="text-xs font-medium text-[#6B5E8A]">ประกอบอาชีพ</p>
                     <p className="text-2xl font-bold text-[#593FA9] mt-1.5 tabular-nums">
                       {isLoadingStats ? '...' : kpis.working}{' '}
                       <span className="text-sm font-medium">คน</span>
@@ -7429,7 +7502,7 @@ export function AdminPortal({
                     สถิติการศึกษาต่อแยกตามประเภท
                   </h2>
                   <p className="text-xs text-[#6B5E8A] mt-0.5 mb-3">
-                    เปรียบเทียบสัดส่วนมหาวิทยาลัย ทำงาน และกำลังรอผล
+                    เปรียบเทียบสัดส่วนมหาวิทยาลัย ประกอบอาชีพ และกำลังรอผล
                   </p>
 
                   {isLoadingStats ? (
@@ -7709,6 +7782,77 @@ export function AdminPortal({
                   </div>
                 </div>
               )}
+
+              {verifiedRole === 'super_admin' && (
+                <div className="pastel-card rounded-2xl p-6 space-y-5">
+                  <div>
+                    <h3 className="text-base sm:text-lg font-bold text-[#2D2246]">
+                      สรุปสถิติการศึกษาต่อแยกตามสายการเรียน (เฉพาะผู้ดูแลระบบสูงสุด)
+                    </h3>
+                    <p className="text-xs sm:text-sm text-[#6B5E8A] mt-0.5">
+                      แสดงคณะที่นักเรียนแต่ละสายการเรียนเลือกศึกษาต่อมากที่สุด พร้อมสัดส่วนร้อยละของทุกคณะในแต่ละสายการเรียน
+                    </p>
+                  </div>
+
+                  {liveTrackSummaries.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-[#6B5E8A]">
+                      ยังไม่มีข้อมูลสายการเรียนและคณะในระบบ
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {liveTrackSummaries.map((item) => (
+                        <div
+                          key={item.track}
+                          className="rounded-2xl border border-[#E5DCFC] bg-[#FAF8FF]/80 p-5 space-y-4"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <h4 className="text-base font-bold text-[#2D2246]">
+                                สาย{item.track}
+                              </h4>
+                              <p className="text-xs text-[#6B5E8A] mt-0.5 tabular-nums">
+                                นักเรียนทั้งหมด {item.totalStudents} คน · ระบุคณะศึกษาต่อ {item.studyingWithFacultyCount} คน
+                              </p>
+                            </div>
+                            {item.topFaculty && (
+                              <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-[#EDE7FC] text-[#593FA9] tabular-nums">
+                                มากที่สุด: {item.topFaculty.label} ({item.topFaculty.percentage}%)
+                              </span>
+                            )}
+                          </div>
+
+                          {item.faculties.length === 0 ? (
+                            <p className="text-xs text-[#6B5E8A] py-2">
+                              ยังไม่มีข้อมูลคณะศึกษาต่อในสายการเรียนนี้
+                            </p>
+                          ) : (
+                            <div className="space-y-2.5">
+                              {item.faculties.map((fac) => (
+                                <div key={fac.label} className="space-y-1">
+                                  <div className="flex items-center justify-between text-xs sm:text-sm">
+                                    <span className="font-medium text-[#2D2246] truncate pr-2">
+                                      {fac.label}
+                                    </span>
+                                    <span className="text-[#593FA9] font-semibold shrink-0 tabular-nums">
+                                      {fac.count} คน ({fac.percentage}%)
+                                    </span>
+                                  </div>
+                                  <div className="w-full h-2 rounded-full bg-[#EDE7FC] overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full bg-gradient-to-r from-[#8B6FE8] to-[#6F52C8]"
+                                      style={{ width: `${Math.min(100, fac.percentage)}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
           )}
 
@@ -7773,7 +7917,7 @@ export function AdminPortal({
                   </p>
                 </div>
                 <div className="p-4 rounded-xl bg-[#F7F4FF] border border-[#E5DCFA]">
-                  <p className="text-xs text-[#6B5E8A]">ทำงาน</p>
+                  <p className="text-xs text-[#6B5E8A]">ประกอบอาชีพ</p>
                   <p className="text-xl font-bold text-[#593FA9] mt-1 tabular-nums">
                     {kpis.working} คน ({kpis.workingPct}%)
                   </p>
@@ -9060,7 +9204,24 @@ export function AdminPortal({
                       </>
                     )}
 
-                    {editDraft.postGradStatus === 'ทำงาน' && (
+                    {editDraft.postGradStatus === 'อื่น ๆ' && (
+                        <div>
+                          <label className="block text-xs font-medium text-[#5E527D] mb-1">
+                            สถานที่เรียน / รายละเอียดเพิ่มเติม (เช่น รร.ทหาร)
+                          </label>
+                          <input
+                            type="text"
+                            value={editDraft.institutionName}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, institutionName: e.target.value })
+                            }
+                            placeholder="เช่น รร.ทหาร"
+                            className="w-full px-3 py-2 border border-[#DDD2FA] rounded-xl outline-none focus:border-[#6F52C8]"
+                          />
+                        </div>
+                      )}
+
+                      {editDraft.postGradStatus === 'ประกอบอาชีพ' && (
                       <>
                         <div>
                           <label className="block text-xs font-medium text-[#5E527D] mb-1">
@@ -9373,7 +9534,24 @@ export function AdminPortal({
                   </>
                 )}
 
-                {createDraft.postGradStatus === 'ทำงาน' && (
+                {createDraft.postGradStatus === 'อื่น ๆ' && (
+                    <div>
+                      <label className="block text-xs font-medium text-[#5E527D] mb-1">
+                        สถานที่เรียน / รายละเอียดเพิ่มเติม (เช่น รร.ทหาร)
+                      </label>
+                      <input
+                        type="text"
+                        value={createDraft.institutionName}
+                        onChange={(e) =>
+                          setCreateDraft({ ...createDraft, institutionName: e.target.value })
+                        }
+                        placeholder="เช่น รร.ทหาร"
+                        className="w-full px-3 py-2 border border-[#DDD2FA] rounded-xl outline-none focus:border-[#6F52C8]"
+                      />
+                    </div>
+                  )}
+
+                  {createDraft.postGradStatus === 'ประกอบอาชีพ' && (
                   <>
                     <div>
                       <label className="block text-xs font-medium text-[#5E527D] mb-1">
